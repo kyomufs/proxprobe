@@ -135,7 +135,7 @@ func TestFinalizeStripsTelegramArtifacts(t *testing.T) {
 		"🇺🇸 US-1 | @channel":     "🇺🇸 US-1",
 		"Tel-@Alpha_V2rayip😓 2":  "",
 		"https://t.me/VPNgoma":   "",
-		"🇩🇪All⁹":                "🇩🇪All⁹",
+		"🇩🇪All⁹":                 "🇩🇪All⁹",
 	}
 	for in, want := range tests {
 		n := Node{Proto: ProtoVLESS, Server: "example.com", Port: 443, UUID: "u", Name: in}

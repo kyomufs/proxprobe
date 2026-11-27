@@ -240,7 +240,9 @@ func execute(ctx context.Context, opts options, report *emit.Report) (int, error
 	}
 	if len(checks) == 0 {
 		for _, n := range all {
-			verdicts[n.ID] = verdict{res: probe.Result{OK: true}}
+			// none — это не «жив», а «не проверялся»: OK остаётся false,
+			// иначе отчёт снова начнёт считать такие узлы живыми.
+			verdicts[n.ID] = verdict{check: "none"}
 		}
 	}
 
@@ -329,7 +331,8 @@ func reportNodes(all []model.Node, verdicts map[string]verdict) []emit.ReportNod
 		v := verdicts[n.ID]
 		out = append(out, emit.ReportNode{
 			Name: n.Name, Proto: string(n.Proto), Server: n.Server, Port: n.Port,
-			DelayMs: v.res.DelayMs, OK: v.res.OK, Check: v.check, Err: v.res.Error,
+			DelayMs: v.res.DelayMs, OK: v.res.OK, Unchecked: v.check == "none",
+			Check: v.check, Err: v.res.Error,
 			Source: joinSources(n.Source),
 		})
 	}

@@ -48,15 +48,16 @@ type ReportCheck struct {
 
 // ReportNode — строка по узлу: задержка и вердикт последней проверки.
 type ReportNode struct {
-	Name    string
-	Proto   string
-	Server  string
-	Port    int
-	DelayMs float64
-	OK      bool
-	Check   string
-	Err     string
-	Source  string
+	Name      string
+	Proto     string
+	Server    string
+	Port      int
+	DelayMs   float64
+	OK        bool
+	Unchecked bool
+	Check     string
+	Err       string
+	Source    string
 }
 
 // RenderReport собирает report.txt.
@@ -97,24 +98,37 @@ func RenderReport(r Report) []byte {
 	}
 	fmt.Fprintf(&b, "written %d\n", r.Written)
 
+	unchecked := 0
 	alive := 0
 	for _, n := range r.Nodes {
-		if n.OK {
+		switch {
+		case n.Unchecked:
+			unchecked++
+		case n.OK:
 			alive++
+		}
+	}
+	if unchecked > 0 {
+		fmt.Fprintf(&b, "\nunchecked %d (checks none: nodes written without a probe)\n", unchecked)
+		for _, n := range r.Nodes {
+			if !n.Unchecked {
+				continue
+			}
+			fmt.Fprintf(&b, "  %-8s %-42s %s\n", n.Proto, endpoint(n), n.Name)
 		}
 	}
 	fmt.Fprintf(&b, "\nalive %d\n", alive)
 	for _, n := range r.Nodes {
-		if !n.OK {
+		if !n.OK || n.Unchecked {
 			continue
 		}
 		fmt.Fprintf(&b, "  %5.0fms  %-8s %-42s %s\n",
 			n.DelayMs, n.Proto, endpoint(n), n.Name)
 	}
 
-	fmt.Fprintf(&b, "\ndead %d\n", len(r.Nodes)-alive)
+	fmt.Fprintf(&b, "\ndead %d\n", len(r.Nodes)-alive-unchecked)
 	for _, n := range r.Nodes {
-		if n.OK {
+		if n.OK || n.Unchecked {
 			continue
 		}
 		reason := n.Err
