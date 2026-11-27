@@ -98,13 +98,25 @@ func TCP(ctx context.Context, nodes []model.Node, concurrency int, timeout time.
 				results[i] = res
 				return
 			}
-			if len(ips) > 0 {
-				res.ResolvedIP = ips[0]
-			}
 			// fake-IP — метка чужого TUN, а не адрес узла: коннект по нему
 			// поднимет туннель машины, и «порт открыт» будет неправдой.
-			if ip := net.ParseIP(res.ResolvedIP); ip != nil && fakeIPNet.Contains(ip) {
-				res.Error = "dns: fake-ip " + res.ResolvedIP + " (TUN-клиент на машине, резолв мимо fake-ip)"
+			// Отбрасываем такие адреса, но оставляем остальные: узел может
+			// резолвиться и в fake-IP, и в настоящий адрес.
+			usable := make([]string, 0, len(ips))
+			for _, ip := range ips {
+				parsed := net.ParseIP(ip)
+				if parsed != nil && fakeIPNet.Contains(parsed) {
+					continue
+				}
+				usable = append(usable, ip)
+			}
+			if len(usable) == 0 {
+				if len(ips) > 0 {
+					res.ResolvedIP = ips[0]
+					res.Error = "dns: fake-ip " + ips[0] + " (TUN-клиент на машине, резолв мимо fake-ip)"
+				} else {
+					res.Error = "dns: no addresses"
+				}
 				results[i] = res
 				return
 			}
@@ -112,21 +124,36 @@ func TCP(ctx context.Context, nodes []model.Node, concurrency int, timeout time.
 			// Коннект идёт по замеренному адресу, а не по имени: под
 			// TUN-клиентом соединение по имени перехватывается хостом, и
 			// замер в единицы миллисекунд принадлежит туннелю машины.
-			dialAddr := net.JoinHostPort(n.Server, fmt.Sprint(n.Port))
-			if ip := net.ParseIP(res.ResolvedIP); ip != nil {
-				dialAddr = net.JoinHostPort(res.ResolvedIP, fmt.Sprint(n.Port))
+			// Перебираем все адреса: первый может быть недоступным IPv6,
+			// при живом IPv4 следом.
+			deadline := time.Now().Add(2 * timeout)
+			var lastErr error
+			for _, ip := range usable {
+				res.ResolvedIP = ip
+				remaining := time.Until(deadline)
+				if remaining <= 0 {
+					break
+				}
+				attempt := timeout
+				if remaining < attempt {
+					attempt = remaining
+				}
+				dialStart := time.Now()
+				conn, err := (&net.Dialer{Timeout: attempt}).DialContext(ctx, "tcp", net.JoinHostPort(ip, fmt.Sprint(n.Port)))
+				res.DialMs = msSince(dialStart)
+				if err == nil {
+					_ = conn.Close()
+					res.OK = true
+					results[i] = res
+					return
+				}
+				lastErr = err
 			}
-
-			dialStart := time.Now()
-			conn, err := (&net.Dialer{Timeout: timeout}).DialContext(ctx, "tcp", dialAddr)
-			res.DialMs = msSince(dialStart)
-			if err != nil {
-				res.Error = "dial: " + err.Error()
-				results[i] = res
-				return
+			if lastErr == nil {
+				res.Error = "dial: no address attempted"
+			} else {
+				res.Error = "dial: " + lastErr.Error()
 			}
-			_ = conn.Close()
-			res.OK = true
 			results[i] = res
 		}(i, n)
 	}
