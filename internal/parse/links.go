@@ -177,6 +177,7 @@ func parseVMess(line string) (*model.Node, error) {
 		Server:      body.Add,
 		Port:        port,
 		UUID:        body.ID,
+		AlterID:     anyToInt(body.Aid),
 		Method:      body.Scy,
 		Network:     body.Net,
 		Path:        body.Path,
@@ -195,9 +196,9 @@ func parseVMess(line string) (*model.Node, error) {
 			}
 		}
 	}
-	if n.Name == "" {
-		n.Name = decodeFragment(strings.TrimPrefix(line, line[:strings.Index(line, "#")+1]))
-	}
+	// Имя берётся из ps или из фрагмента. Если ни того, ни другого нет,
+	// Finalize подставит имя из адреса. Старый код при отсутствии "#"
+	// подставлял в имя всю ссылку целиком.
 	if i := strings.Index(line, "#"); i >= 0 {
 		n.Name = decodeFragment(line[i+1:])
 	}
@@ -342,18 +343,18 @@ func parseHysteria2(line string) (*model.Node, error) {
 		return nil, fmt.Errorf("hysteria2: missing password")
 	}
 	return &model.Node{
-		Proto:    model.ProtoHysteria2,
-		Name:     decodeFragment(u.Fragment),
-		Server:   host,
-		Port:     port,
-		Password: password,
-		Network:  model.NetQUIC,
-		Security: model.SecTLS,
-		SNI:      queryFirst(q, "sni", "peer"),
-		ALPN:     alpnList(q),
-		Insecure: queryBool(q, "insecure", "allowInsecure"),
-		Path:     queryFirst(q, "obfs-password"), // obfs-пароль; отдельного поля в модели нет
-		Host:     queryFirst(q, "obfs"),
+		Proto:        model.ProtoHysteria2,
+		Name:         decodeFragment(u.Fragment),
+		Server:       host,
+		Port:         port,
+		Password:     password,
+		Network:      model.NetQUIC,
+		Security:     model.SecTLS,
+		SNI:          queryFirst(q, "sni", "peer"),
+		ALPN:         alpnList(q),
+		Insecure:     queryBool(q, "insecure", "allowInsecure"),
+		Obfs:         queryFirst(q, "obfs"),
+		ObfsPassword: queryFirst(q, "obfs-password"),
 	}, nil
 }
 
@@ -400,6 +401,9 @@ func parseAnyTLS(line string) (*model.Node, error) {
 	password := ""
 	if u.User != nil {
 		password = u.User.Username()
+	}
+	if password == "" {
+		return nil, fmt.Errorf("anytls: missing password")
 	}
 	return &model.Node{
 		Proto:       model.ProtoAnyTLS,

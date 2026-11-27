@@ -80,11 +80,14 @@ type Node struct {
 	Password string `json:"password,omitempty"`
 	Method   string `json:"method,omitempty"`
 	Flow     string `json:"flow,omitempty"`
+	AlterID  int    `json:"alter_id,omitempty"`
 
-	Network     string `json:"network,omitempty"`
-	Path        string `json:"path,omitempty"`
-	Host        string `json:"host,omitempty"`
-	ServiceName string `json:"service_name,omitempty"`
+	Network      string `json:"network,omitempty"`
+	Path         string `json:"path,omitempty"`
+	Host         string `json:"host,omitempty"`
+	ServiceName  string `json:"service_name,omitempty"`
+	Obfs         string `json:"obfs,omitempty"`
+	ObfsPassword string `json:"obfs_password,omitempty"`
 
 	Security    string   `json:"security,omitempty"`
 	SNI         string   `json:"sni,omitempty"`
@@ -141,6 +144,14 @@ func (n *Node) ComputeID() string {
 		n.Network,
 		trust,
 	}
+	// Поля, появившиеся позже, добавляются только когда заполнены: иначе
+	// ID всех прежних узлов изменились бы и дедуп между прогонами сломался.
+	if n.Obfs != "" {
+		parts = append(parts, n.Obfs, n.ObfsPassword)
+	}
+	if n.AlterID != 0 {
+		parts = append(parts, fmt.Sprint(n.AlterID))
+	}
 	sum := sha256.Sum256([]byte(strings.Join(parts, "|")))
 	return n.Proto + "|" + strings.ToLower(n.Server) + "|" + fmt.Sprint(n.Port) + "|" + hex.EncodeToString(sum[:6])
 }
@@ -186,6 +197,9 @@ func (n *Node) Finalize() {
 	if n.Security == "" {
 		n.Security = SecNone
 	}
+	if n.Proto == ProtoHysteria2 {
+		n.Network = NetQUIC
+	}
 	if n.Proto == ProtoSS || n.Proto == ProtoSocks5 || n.Proto == ProtoTrojan ||
 		n.Proto == ProtoHysteria2 || n.Proto == ProtoTuic || n.Proto == ProtoAnyTLS {
 		if n.Security == SecNone && n.Proto != ProtoSocks5 {
@@ -214,7 +228,8 @@ func (n *Node) Finalize() {
 func (n *Node) FilledCount() int {
 	vals := []string{
 		n.Name, n.UUID, n.Password, n.Method, n.Flow,
-		n.Path, n.Host, n.ServiceName, n.SNI, n.Fingerprint,
+		n.Path, n.Host, n.ServiceName, n.Obfs, n.ObfsPassword,
+		n.SNI, n.Fingerprint,
 		n.PublicKey, n.ShortID, n.SpiderX,
 	}
 	count := 0
@@ -225,6 +240,9 @@ func (n *Node) FilledCount() int {
 	}
 	count += len(n.ALPN)
 	if n.Insecure {
+		count++
+	}
+	if n.AlterID != 0 {
 		count++
 	}
 	return count

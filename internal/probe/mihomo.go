@@ -488,7 +488,7 @@ func proxyForCore(n model.Node) (map[string]any, error) {
 	case model.ProtoVMess:
 		proxy["type"] = "vmess"
 		proxy["uuid"] = n.UUID
-		proxy["alterId"] = 0
+		proxy["alterId"] = n.AlterID
 		proxy["cipher"] = orDefault(n.Method, "auto")
 	case model.ProtoTrojan:
 		proxy["type"] = "trojan"
@@ -506,6 +506,12 @@ func proxyForCore(n model.Node) (map[string]any, error) {
 	case model.ProtoHysteria2:
 		proxy["type"] = "hysteria2"
 		proxy["password"] = n.Password
+		if n.Obfs != "" {
+			proxy["obfs"] = n.Obfs
+		}
+		if n.ObfsPassword != "" {
+			proxy["obfs-password"] = n.ObfsPassword
+		}
 	case model.ProtoTuic:
 		proxy["type"] = "tuic"
 		proxy["uuid"] = n.UUID
@@ -531,6 +537,9 @@ func proxyForCore(n model.Node) (map[string]any, error) {
 		proxy["tls"] = true
 		if n.SNI != "" {
 			proxy["servername"] = n.SNI
+		}
+		if n.Fingerprint != "" {
+			proxy["client-fingerprint"] = n.Fingerprint
 		}
 	case model.SecReality:
 		proxy["tls"] = true

@@ -161,7 +161,7 @@ func proxyForClash(n model.Node) (map[string]any, error) {
 	case model.ProtoVMess:
 		proxy["type"] = "vmess"
 		proxy["uuid"] = n.UUID
-		proxy["alterId"] = 0
+		proxy["alterId"] = n.AlterID
 		proxy["cipher"] = orDefault(n.Method, "auto")
 	case model.ProtoTrojan:
 		proxy["type"] = "trojan"
@@ -179,6 +179,12 @@ func proxyForClash(n model.Node) (map[string]any, error) {
 	case model.ProtoHysteria2:
 		proxy["type"] = "hysteria2"
 		proxy["password"] = n.Password
+		if n.Obfs != "" {
+			proxy["obfs"] = n.Obfs
+		}
+		if n.ObfsPassword != "" {
+			proxy["obfs-password"] = n.ObfsPassword
+		}
 	case model.ProtoAnyTLS:
 		// anytls в mihomo требует явного клиентского отпечатка; без него
 		// ядро отвергает узел, поэтому fingerprint обязателен.
@@ -212,6 +218,9 @@ func proxyForClash(n model.Node) (map[string]any, error) {
 		proxy["tls"] = true
 		if n.SNI != "" {
 			proxy["servername"] = n.SNI
+		}
+		if n.Fingerprint != "" {
+			proxy["client-fingerprint"] = n.Fingerprint
 		}
 	case model.SecReality:
 		proxy["tls"] = true

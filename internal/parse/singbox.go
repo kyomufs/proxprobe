@@ -133,6 +133,7 @@ func singboxOutboundToNode(ob singboxOutbound) (*model.Node, error) {
 	case "vmess":
 		n.Proto = model.ProtoVMess
 		n.UUID = ob.UUID
+		n.AlterID = anyToInt(ob.AlterID)
 		n.Method = ob.Security
 	case "trojan":
 		n.Proto = model.ProtoTrojan
@@ -148,8 +149,8 @@ func singboxOutboundToNode(ob singboxOutbound) (*model.Node, error) {
 	case "hysteria2":
 		n.Proto = model.ProtoHysteria2
 		n.Password = ob.Password
-		n.Path = ob.Obfs.Password // obfs-пароль
-		n.Host = ob.Obfs.Type
+		n.Obfs = ob.Obfs.Type
+		n.ObfsPassword = ob.Obfs.Password
 	case "tuic":
 		n.Proto = model.ProtoTuic
 		n.UUID = ob.UUID

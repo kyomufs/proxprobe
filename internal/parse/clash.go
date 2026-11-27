@@ -264,6 +264,7 @@ func clashProxyToNode(p clashProxy) (*model.Node, error) {
 	case "vmess":
 		n.Proto = model.ProtoVMess
 		n.UUID = p.UUID
+		n.AlterID = anyToInt(p.AlterID)
 		n.Method = p.Cipher
 		n.Fingerprint = p.ClientFP
 	case "trojan":
@@ -319,6 +320,14 @@ func clashProxyToNode(p clashProxy) (*model.Node, error) {
 		if svc, ok := p.GRPCOpts["grpc-service-name"].(string); ok {
 			n.ServiceName = svc
 		}
+	}
+	// obfs лежит в inline-полях: у hysteria2 это отдельная пара ключей,
+	// а не path/host websocket.
+	if v, ok := p.Extra["obfs"].(string); ok {
+		n.Obfs = v
+	}
+	if v, ok := p.Extra["obfs-password"].(string); ok {
+		n.ObfsPassword = v
 	}
 	return n, nil
 }

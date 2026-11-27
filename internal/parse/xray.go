@@ -43,6 +43,7 @@ type xrayOutbound struct {
 			ServerName    string   `json:"serverName"`
 			ALPN          []string `json:"alpn"`
 			AllowInsecure bool     `json:"allowInsecure"`
+			Fingerprint   string   `json:"fingerprint"`
 		} `json:"tlsSettings"`
 		WSSettings struct {
 			Path    string            `json:"path"`
@@ -182,6 +183,9 @@ func xrayOutboundToNode(ob xrayOutbound, remarks string, multi bool, index int) 
 	}
 	if n.SNI == "" {
 		n.SNI = ss.TLSSettings.ServerName
+	}
+	if n.Fingerprint == "" {
+		n.Fingerprint = ss.TLSSettings.Fingerprint
 	}
 	if h, ok := ss.WSSettings.Headers["Host"]; ok {
 		n.Host = h

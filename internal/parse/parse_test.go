@@ -1,9 +1,10 @@
 package parse
 
 import (
+	"encoding/base64"
 	"os"
-	"strings"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/kyomufs/proxprobe/internal/detect"
@@ -319,5 +320,81 @@ proxies:
 	}
 	if len(res.Skips) != 1 || !strings.Contains(res.Skips[0].Reason, "proxy group") {
 		t.Fatalf("skips = %+v, want one explicit proxy-group skip", res.Skips)
+	}
+}
+
+func TestParseVMessWithoutFragmentDoesNotUseLinkAsName(t *testing.T) {
+	body := `{"add":"1.2.3.4","port":"443","id":"b9e20aa5-2065-447b-9c9e-0ec9fe93a687","aid":"0","net":"ws","path":"/ws","tls":"tls"}`
+	link := "vmess://" + base64.StdEncoding.EncodeToString([]byte(body))
+	res := Links([]byte(link), "test")
+	if len(res.Nodes) != 1 {
+		t.Fatalf("parsed %d nodes, skips: %+v", len(res.Nodes), res.Skips)
+	}
+	if strings.Contains(res.Nodes[0].Name, "vmess://") {
+		t.Errorf("name is the whole share link: %q", res.Nodes[0].Name)
+	}
+	if res.Nodes[0].Name == "" {
+		t.Error("name is empty after Finalize")
+	}
+}
+
+func TestParseHysteria2KeepsObfs(t *testing.T) {
+	res := Links(readFixture(t, "goida-links.txt"), "goida")
+	var found, withObfs bool
+	for _, n := range res.Nodes {
+		if n.Proto != model.ProtoHysteria2 {
+			continue
+		}
+		found = true
+		if n.Network != model.NetQUIC {
+			t.Errorf("hysteria2 node %q network = %q, want quic", n.Name, n.Network)
+		}
+		if n.Obfs != "" {
+			withObfs = true
+			if n.ObfsPassword == "" {
+				t.Errorf("hysteria2 node %q has obfs %q but no obfs password", n.Name, n.Obfs)
+			}
+		}
+	}
+	if !found {
+		t.Fatal("fixture contains no hysteria2 node — test proves nothing")
+	}
+	if !withObfs {
+		t.Fatal("fixture contains no hysteria2 node with obfs — test proves nothing")
+	}
+}
+
+func TestParseXrayKeepsTLSSettingsFingerprint(t *testing.T) {
+	body := []byte(`[
+		{
+			"remarks": "tls",
+			"outbounds": [
+				{
+					"protocol": "vless",
+					"settings": {
+						"vnext": [
+							{
+								"address": "1.2.3.4",
+								"port": 443,
+								"users": [{"id": "b9e20aa5-2065-447b-9c9e-0ec9fe93a687"}]
+							}
+						]
+					},
+					"streamSettings": {
+						"network": "ws",
+						"security": "tls",
+						"tlsSettings": {"serverName": "s.example.org", "fingerprint": "firefox"},
+						"wsSettings": {"path": "/ws"}
+					}
+				}
+			]
+		}
+	]`)
+	res := XrayBundles(body, "test")
+	if len(res.Nodes) != 1 {
+		t.Fatalf("parsed %d nodes, skips: %+v", len(res.Nodes), res.Skips)
+	}
+	if got := res.Nodes[0].Fingerprint; got != "firefox" {
+		t.Errorf("TLS fingerprint = %q, want firefox", got)
 	}
 }

@@ -134,3 +134,53 @@ func TestSubscriptionWithoutNodesIsValid(t *testing.T) {
 		t.Fatalf("empty profile must stay importable: %+v", doc.Groups)
 	}
 }
+
+func TestSubscriptionKeepsTLSFingerprintAndHysteriaObfs(t *testing.T) {
+	tlsNode := model.Node{
+		Proto: model.ProtoVLESS, Name: "tls", Server: "1.2.3.4", Port: 443,
+		UUID: "b9e20aa5-2065-447b-9c9e-0ec9fe93a687", Network: model.NetWS,
+		Security: model.SecTLS, SNI: "s.example.org", Fingerprint: "firefox",
+		Path: "/ws",
+	}
+	tlsNode.Finalize()
+	hy := model.Node{
+		Proto: model.ProtoHysteria2, Name: "hy", Server: "5.6.7.8", Port: 443,
+		Password: "secret", Obfs: "salamander", ObfsPassword: "obfs-secret",
+	}
+	hy.Finalize()
+
+	body, err := Subscription([]model.Node{tlsNode, hy})
+	if err != nil {
+		t.Fatalf("Subscription returned error: %v", err)
+	}
+	doc := parseDoc(t, body)
+	if len(doc.Proxies) != 2 {
+		t.Fatalf("generated %d proxies, want 2", len(doc.Proxies))
+	}
+	if got := doc.Proxies[0]["client-fingerprint"]; got != "firefox" {
+		t.Errorf("TLS client-fingerprint = %v, want firefox", got)
+	}
+	if got := doc.Proxies[1]["obfs"]; got != "salamander" {
+		t.Errorf("hysteria2 obfs = %v, want salamander", got)
+	}
+	if got := doc.Proxies[1]["obfs-password"]; got != "obfs-secret" {
+		t.Errorf("hysteria2 obfs-password = %v, want obfs-secret", got)
+	}
+}
+
+func TestSubscriptionKeepsVMessAlterID(t *testing.T) {
+	n := model.Node{
+		Proto: model.ProtoVMess, Name: "vm", Server: "1.2.3.4", Port: 443,
+		UUID: "b9e20aa5-2065-447b-9c9e-0ec9fe93a687", AlterID: 64,
+		Network: model.NetTCP, Security: model.SecTLS,
+	}
+	n.Finalize()
+	body, err := Subscription([]model.Node{n})
+	if err != nil {
+		t.Fatalf("Subscription returned error: %v", err)
+	}
+	doc := parseDoc(t, body)
+	if got := doc.Proxies[0]["alterId"]; got != 64 {
+		t.Errorf("vmess alterId = %v, want 64", got)
+	}
+}
