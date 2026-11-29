@@ -209,11 +209,23 @@ func execute(ctx context.Context, opts options, report *emit.Report) (int, error
 		fmt.Fprintln(os.Stderr, "proxprobe: host TUN detected, measurements go through it")
 	}
 
+	// Под чужим TUN ядро привязывается к физическому интерфейсу: иначе
+	// запрос к узлу уходит в хостовый туннель по policy routing, и замер
+	// получает мёртвые узлы при живых.
+	iface := ""
+	if tun {
+		iface = probe.DefaultInterface()
+		if iface != "" {
+			fmt.Fprintf(os.Stderr, "proxprobe: core bound to %s\n", iface)
+		}
+	}
+
 	checks, err := probe.ParseChecks(opts.check, probe.Options{
-		CorePath: opts.core,
-		Jobs:     opts.jobs,
-		Progress: progressToStderr,
-		HostTUN:  tun,
+		CorePath:      opts.core,
+		Jobs:          opts.jobs,
+		Progress:      progressToStderr,
+		HostTUN:       tun,
+		InterfaceName: iface,
 	})
 	if err != nil {
 		return 2, err

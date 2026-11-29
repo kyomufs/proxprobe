@@ -63,6 +63,10 @@ type Options struct {
 	// HostTUN — на машине работает TUN-клиент с fake-IP: TCP-проверка
 	// под ним бессмысленна, см. TCPCheck.Run.
 	HostTUN bool
+	// InterfaceName — физический интерфейс, к которому привязывается ядро.
+	// Заполняется только под HostTUN: без привязки ядро уходит в чужой
+	// туннель и мерит не тот канал.
+	InterfaceName string
 }
 
 // ParseChecks разбирает --check в список проверок.
@@ -109,6 +113,9 @@ func ParseChecks(spec string, opts Options) ([]Check, error) {
 		}
 		if opts.TestURL != "" {
 			cfg.TestURL = opts.TestURL
+		}
+		if opts.InterfaceName != "" {
+			cfg.InterfaceName = opts.InterfaceName
 		}
 		cfg.Progress = opts.Progress
 		checks = append(checks, HTTPCheck{cfg: cfg})

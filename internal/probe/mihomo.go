@@ -34,6 +34,10 @@ type MihomoConfig struct {
 	// DNS — серверы, которыми ядро резолвит имена узлов и цели запроса.
 	// Пусто — DefaultDNS.
 	DNS []string
+	// InterfaceName — физический интерфейс для исходящих соединений ядра.
+	// Пусто — ядро ходит по системным маршрутам; под TUN-клиентом это
+	// уводит замер в чужой туннель.
+	InterfaceName string
 	// Progress вызывается периодически с числом проверенных узлов батча.
 	Progress func(done, total int)
 }
@@ -80,16 +84,23 @@ func FindCore(name string) (string, error) {
 // под TUN-клиентом отдаёт fake-IP (см. DefaultDNS), и вся проба меряет чужой
 // туннель.
 type mihomoDoc struct {
-	MixedPort          int              `yaml:"mixed-port"`
-	AllowLan           bool             `yaml:"allow-lan"`
-	Mode               string           `yaml:"mode"`
-	LogLevel           string           `yaml:"log-level"`
-	ExternalController string           `yaml:"external-controller"`
-	UnifiedDelay       bool             `yaml:"unified-delay"`
-	TCPConcurrent      bool             `yaml:"tcp-concurrent"`
-	DNS                mihomoDNS        `yaml:"dns"`
-	Proxies            []map[string]any `yaml:"proxies"`
-	Rules              []string         `yaml:"rules"`
+	MixedPort          int    `yaml:"mixed-port"`
+	AllowLan           bool   `yaml:"allow-lan"`
+	Mode               string `yaml:"mode"`
+	LogLevel           string `yaml:"log-level"`
+	ExternalController string `yaml:"external-controller"`
+	UnifiedDelay       bool   `yaml:"unified-delay"`
+	TCPConcurrent      bool   `yaml:"tcp-concurrent"`
+	// InterfaceName привязывает исходящие соединения ядра к физическому
+	// интерфейсу. Под TUN-клиентом это обязательно: без привязки запрос к
+	// узлу уходит в чужой туннель по policy routing, ядро соединяется с
+	// самим собой через хостовый клиент, и замер получает мёртвые узлы при
+	// живых: без привязки прошёл 1 узел из 143, с привязкой задержку
+	// отдали все проверенные.
+	InterfaceName string           `yaml:"interface-name,omitempty"`
+	DNS           mihomoDNS        `yaml:"dns"`
+	Proxies       []map[string]any `yaml:"proxies"`
+	Rules         []string         `yaml:"rules"`
 }
 
 // mihomoDNS — блок DNS ядра.
@@ -318,6 +329,7 @@ func writeMihomoConfig(path string, nodes []model.Node, cfg MihomoConfig) (map[s
 		ExternalController: fmt.Sprintf("127.0.0.1:%d", cfg.ControlPort),
 		UnifiedDelay:       true,
 		TCPConcurrent:      true,
+		InterfaceName:      cfg.InterfaceName,
 		DNS:                dnsBlock(cfg.DNS),
 		Proxies:            make([]map[string]any, 0, len(nodes)),
 		Rules:              []string{"MATCH,DIRECT"},
