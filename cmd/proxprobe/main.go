@@ -1,5 +1,9 @@
-// Command proxprobe собирает подписку из sources.yaml, проверяет узлы и
-// пишет профиль для клиента вместе с отчётом.
+// Command proxprobe builds a node pool from sources.yaml, probes it, and writes
+// a client subscription plus a mihomo profile.
+//
+// The pipeline is exposed as separate stages so a slow subscription fetch or a
+// probe run can be repeated independently. The bare invocation remains the
+// full pipeline for existing callers.
 package main
 
 import (
@@ -10,55 +14,71 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
-	"sort"
+	"strings"
 	"syscall"
-	"time"
 
-	"github.com/kyomufs/proxprobe/internal/detect"
-	"github.com/kyomufs/proxprobe/internal/emit"
-	"github.com/kyomufs/proxprobe/internal/fetch"
 	"github.com/kyomufs/proxprobe/internal/merge"
-	"github.com/kyomufs/proxprobe/internal/model"
-	"github.com/kyomufs/proxprobe/internal/parse"
 	"github.com/kyomufs/proxprobe/internal/probe"
-	"github.com/kyomufs/proxprobe/internal/sources"
 )
 
-// version подставляется при сборке: -ldflags "-X main.version=..."
 var version = "dev"
 
-const usage = `proxprobe — собирает подписку из sources.yaml и проверяет узлы.
+const usage = `proxprobe — builds a proxy pool from sources.yaml, probes nodes, and writes a subscription.
 
-Использование:
-  proxprobe [flags]
+Usage:
+  proxprobe [flags]                 run the full pipeline (legacy form)
+  proxprobe run [flags]             run the full pipeline
+  proxprobe build [flags]           fetch, parse and deduplicate nodes
+  proxprobe check [flags]           probe the saved node pool
+  proxprobe render [flags]          write sub.yaml, report and the core profile
+  proxprobe version                 print the version
 
-Флаги:
-  --config PATH   sources.yaml (по умолчанию $XDG_CONFIG_HOME/proxprobe/sources.yaml)
-  --out DIR       каталог для sub.yaml и report.txt (по умолчанию $XDG_DATA_HOME/proxprobe)
-  --check LIST    проверки через запятую: none, tcp, http (по умолчанию tcp,http)
-  --dedupe MODE   что считать дубликатом: strict, host, none (по умолчанию strict)
-  --core NAME     бинарь ядра mihomo (по умолчанию mihomo)
-  --jobs N        сколько узлов HTTP-проверка проверяет одновременно (по умолчанию 16)
-  --dump-raw DIR  сохранить исходные тела подписок в DIR
-  --mihomo DIR    записать профиль для собственного ядра в DIR/config.yaml
-  --version       напечатать версию
+Stage artifacts live in --state-dir (default $XDG_STATE_HOME/proxprobe):
+  build.json                        normalized pool, bound to the config hash
+  checked.json                      probe verdicts, bound to the build digest
 
-Коды возврата:
-  0 — sub.yaml записан, хотя бы один узел прошёл проверки
-  1 — живых узлов нет (sub.yaml не тронут, report.txt обновлён)
-  2 — ошибка запуска: конфиг, флаги, ядро
+Flags:
+  --config PATH   sources.yaml (default $XDG_CONFIG_HOME/proxprobe/sources.yaml)
+  --out DIR       sub.yaml and report.txt (default $XDG_DATA_HOME/proxprobe)
+  --check LIST    checks: none, tcp, http (default tcp,http)
+  --dedupe MODE   duplicate rule: strict, host, none (default strict)
+  --core NAME     mihomo binary (default mihomo)
+  --jobs N        concurrent HTTP checks (default 16)
+  --dump-raw DIR  save raw subscription bodies to DIR
+  --mihomo DIR    write the core profile to DIR/config.yaml
+  --state-dir DIR state directory for build.json/checked.json
+  --build PATH    build artifact path (default <state-dir>/build.json)
+  --checked PATH  checked artifact path (default <state-dir>/checked.json)
+  --version       print the version
+
+Exit codes:
+  0 — subscription written, at least one node passed
+  1 — no live nodes (subscription untouched, report updated)
+  2 — startup error: config, flags, core, missing or stale artifact
 `
 
+type command string
+
+const (
+	cmdRun    command = "run"
+	cmdBuild  command = "build"
+	cmdCheck  command = "check"
+	cmdRender command = "render"
+)
+
 type options struct {
-	config  string
-	out     string
-	check   string
-	dedupe  string
-	core    string
-	jobs    int
-	dumpRaw string
-	mihomo  string
-	version bool
+	config      string
+	out         string
+	check       string
+	dedupe      string
+	core        string
+	jobs        int
+	dumpRaw     string
+	mihomo      string
+	stateDir    string
+	buildPath   string
+	checkedPath string
+	version     bool
 }
 
 func main() {
@@ -66,7 +86,7 @@ func main() {
 }
 
 func run(args []string) int {
-	opts, err := parseArgs(args)
+	cmd, opts, err := parseArgs(args)
 	if errors.Is(err, flag.ErrHelp) {
 		fmt.Print(usage)
 		return 0
@@ -83,50 +103,98 @@ func run(args []string) int {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
-	report := &emit.Report{Started: time.Now(), Checks: opts.check}
-	code, runErr := execute(ctx, opts, report)
-	report.Duration = time.Since(report.Started)
-
-	// Отчёт пишется всегда, когда конфиг прочитан: без него неудачный прогон
-	// невозможно объяснить. Ошибка конфига сюда не доходит — писать отчёт
-	// поверх прошлого было бы хуже, чем не писать ничего.
-	if len(report.Sources) > 0 {
-		if err := writeReport(opts.out, report); err != nil {
-			fmt.Fprintf(os.Stderr, "proxprobe: cannot write report: %v\n", err)
-			if code == 0 {
-				code = 2
-			}
-		}
+	switch cmd {
+	case cmdBuild:
+		return buildCommand(ctx, opts)
+	case cmdCheck:
+		return checkCommand(ctx, opts)
+	case cmdRender:
+		return renderCommand(ctx, opts)
+	default:
+		return runCommand(ctx, opts)
 	}
-	if runErr != nil {
-		fmt.Fprintf(os.Stderr, "proxprobe: %v\n", runErr)
-	}
-	return code
 }
 
-func parseArgs(args []string) (options, error) {
-	var opts options
-	fs := flag.NewFlagSet("proxprobe", flag.ContinueOnError)
+func parseArgs(args []string) (command, options, error) {
+	opts := options{
+		config:   defaultConfigPath(),
+		out:      defaultDataDir(),
+		check:    "tcp,http",
+		dedupe:   string(merge.ModeStrict),
+		core:     "mihomo",
+		jobs:     probe.HTTPJobs,
+		stateDir: defaultStateDir(),
+	}
+
+	cmd := cmdRun
+	if len(args) > 0 && !strings.HasPrefix(args[0], "-") {
+		switch args[0] {
+		case "run", "build", "check", "render":
+			cmd = command(args[0])
+			args = args[1:]
+		case "version":
+			opts.version = true
+			return cmdRun, opts, nil
+		case "help":
+			return cmdRun, opts, flag.ErrHelp
+		default:
+			return cmd, opts, fmt.Errorf("unknown command %q", args[0])
+		}
+	}
+
+	fs := flag.NewFlagSet("proxprobe "+string(cmd), flag.ContinueOnError)
 	fs.SetOutput(os.Stderr)
-	fs.StringVar(&opts.config, "config", defaultConfigPath(), "path to sources.yaml")
-	fs.StringVar(&opts.out, "out", defaultDataDir(), "output directory")
-	fs.StringVar(&opts.check, "check", "tcp,http", "checks: none, tcp, http")
-	fs.StringVar(&opts.dedupe, "dedupe", string(merge.ModeStrict), "duplicate rule: strict, host, none")
-	fs.StringVar(&opts.core, "core", "mihomo", "core binary name")
-	fs.IntVar(&opts.jobs, "jobs", probe.HTTPJobs, "HTTP check concurrency")
-	fs.StringVar(&opts.dumpRaw, "dump-raw", "", "save raw source bodies to this directory")
-	fs.StringVar(&opts.mihomo, "mihomo", "", "write a core profile (config.yaml) to this directory")
 	fs.BoolVar(&opts.version, "version", false, "print version")
+	fs.StringVar(&opts.stateDir, "state-dir", opts.stateDir, "state directory")
+	fs.StringVar(&opts.buildPath, "build", "", "build artifact path")
+	fs.StringVar(&opts.checkedPath, "checked", "", "checked artifact path")
+
+	switch cmd {
+	case cmdBuild:
+		fs.StringVar(&opts.config, "config", opts.config, "path to sources.yaml")
+		fs.StringVar(&opts.dedupe, "dedupe", opts.dedupe, "duplicate rule: strict, host, none")
+		fs.StringVar(&opts.dumpRaw, "dump-raw", "", "save raw source bodies to this directory")
+	case cmdCheck:
+		fs.StringVar(&opts.check, "check", opts.check, "checks: none, tcp, http")
+		fs.StringVar(&opts.core, "core", opts.core, "core binary name")
+		fs.IntVar(&opts.jobs, "jobs", opts.jobs, "HTTP check concurrency")
+	case cmdRender:
+		fs.StringVar(&opts.out, "out", opts.out, "output directory")
+		fs.StringVar(&opts.mihomo, "mihomo", "", "write a core profile (config.yaml) to this directory")
+	default:
+		fs.StringVar(&opts.config, "config", opts.config, "path to sources.yaml")
+		fs.StringVar(&opts.out, "out", opts.out, "output directory")
+		fs.StringVar(&opts.check, "check", opts.check, "checks: none, tcp, http")
+		fs.StringVar(&opts.dedupe, "dedupe", opts.dedupe, "duplicate rule: strict, host, none")
+		fs.StringVar(&opts.core, "core", opts.core, "core binary name")
+		fs.IntVar(&opts.jobs, "jobs", opts.jobs, "HTTP check concurrency")
+		fs.StringVar(&opts.dumpRaw, "dump-raw", "", "save raw source bodies to this directory")
+		fs.StringVar(&opts.mihomo, "mihomo", "", "write a core profile (config.yaml) to this directory")
+	}
+
 	if err := fs.Parse(args); err != nil {
-		return options{}, err
+		return cmd, options{}, err
 	}
 	if fs.NArg() > 0 {
-		return options{}, fmt.Errorf("unexpected argument %q", fs.Arg(0))
+		return cmd, options{}, fmt.Errorf("unexpected argument %q", fs.Arg(0))
 	}
-	if _, err := merge.ParseMode(opts.dedupe); err != nil {
-		return options{}, err
+	if opts.version {
+		return cmd, opts, nil
 	}
-	return opts, nil
+	if opts.stateDir == "" {
+		return cmd, options{}, errors.New("--state-dir must not be empty")
+	}
+	if cmd == cmdBuild || cmd == cmdRun {
+		if _, err := merge.ParseMode(opts.dedupe); err != nil {
+			return cmd, options{}, err
+		}
+	}
+	if cmd == cmdCheck || cmd == cmdRun {
+		if opts.jobs < 1 {
+			return cmd, options{}, errors.New("--jobs must be positive")
+		}
+	}
+	return cmd, opts, nil
 }
 
 func defaultConfigPath() string {
@@ -148,263 +216,91 @@ func defaultDataDir() string {
 	return filepath.Join(home, ".local", "share", "proxprobe")
 }
 
-// verdict — результат последней проверки, которую узел прошёл или не прошёл.
-type verdict struct {
-	check string
-	res   probe.Result
-}
-
-func execute(ctx context.Context, opts options, report *emit.Report) (int, error) {
-	list, err := sources.Load(opts.config)
+func defaultStateDir() string {
+	if dir := os.Getenv("XDG_STATE_HOME"); dir != "" {
+		return filepath.Join(dir, "proxprobe")
+	}
+	home, err := os.UserHomeDir()
 	if err != nil {
-		return 2, err
+		return "state"
 	}
+	return filepath.Join(home, ".local", "state", "proxprobe")
+}
 
-	fetched := fetch.All(ctx, list, fetch.Options{DumpDir: opts.dumpRaw})
-	var groups [][]model.Node
-	failed := 0
-
-	for _, r := range fetched {
-		stat := emit.ReportSource{Index: r.Index + 1, Name: r.Source.Name()}
-		if r.Err != nil {
-			stat.Err = r.Err.Error()
-			failed++
-			report.Sources = append(report.Sources, stat)
-			continue
-		}
-
-		format, body := detect.Sniff(r.Body)
-		parsed := parseAs(format, body, r.Source.Name())
-		stat.Format = string(format)
-		stat.Nodes = len(parsed.Nodes)
-		stat.Skips = len(parsed.Skips)
-		if r.DumpErr != nil {
-			stat.DumpErr = r.DumpErr.Error()
-		}
-		report.Sources = append(report.Sources, stat)
-		report.Parsed += len(parsed.Nodes)
-		report.Skipped += len(parsed.Skips)
-		groups = append(groups, parsed.Nodes)
+func buildPath(opts options) string {
+	if opts.buildPath != "" {
+		return opts.buildPath
 	}
+	return filepath.Join(opts.stateDir, "build.json")
+}
 
-	if len(fetched) > 0 && failed == len(fetched) {
-		return 1, errors.New("all sources failed")
+func checkedPath(opts options) string {
+	if opts.checkedPath != "" {
+		return opts.checkedPath
 	}
+	return filepath.Join(opts.stateDir, "checked.json")
+}
 
-	mode, err := merge.ParseMode(opts.dedupe)
+func buildCommand(ctx context.Context, opts options) int {
+	build, err := buildStage(ctx, opts)
 	if err != nil {
-		return 2, err
+		fmt.Fprintf(os.Stderr, "proxprobe: %v\n", err)
+		return buildExit(err)
 	}
-	nodes, merged := merge.Merge(groups, mode)
-	report.Dedupe = string(mode)
-	report.Unique = merged.Unique
-	report.Duplicates = merged.Duplicate
-	if len(nodes) == 0 {
-		return 1, errors.New("no proxies parsed from sources")
+	path := buildPath(opts)
+	if err := saveBuild(path, build); err != nil {
+		fmt.Fprintf(os.Stderr, "proxprobe: cannot write %s: %v\n", path, err)
+		return 2
 	}
+	fmt.Printf("%s: %d nodes from %d sources\n", path, len(build.Nodes), len(build.Sources))
+	return 0
+}
 
-	tun := probe.DetectHostTUN()
-	report.HostTUN = tun
-	if tun {
-		fmt.Fprintln(os.Stderr, "proxprobe: host TUN detected, measurements go through it")
-	}
-
-	// Под чужим TUN ядро привязывается к физическому интерфейсу: иначе
-	// запрос к узлу уходит в хостовый туннель по policy routing, и замер
-	// получает мёртвые узлы при живых.
-	iface := ""
-	if tun {
-		iface = probe.DefaultInterface()
-		if iface != "" {
-			fmt.Fprintf(os.Stderr, "proxprobe: core bound to %s\n", iface)
-		}
-	}
-
-	checks, err := probe.ParseChecks(opts.check, probe.Options{
-		CorePath:      opts.core,
-		Jobs:          opts.jobs,
-		Progress:      progressToStderr,
-		HostTUN:       tun,
-		InterfaceName: iface,
-	})
+func checkCommand(ctx context.Context, opts options) int {
+	build, err := loadBuild(opts)
 	if err != nil {
-		return 2, err
+		fmt.Fprintf(os.Stderr, "proxprobe: %v\n", err)
+		return 2
 	}
-
-	all := nodes
-	verdicts := make(map[string]verdict, len(all))
-	for _, c := range checks {
-		input := len(nodes)
-		alive, results, note, err := c.Run(ctx, nodes)
-		if err != nil {
-			return 2, fmt.Errorf("%s check: %w", c.Name(), err)
-		}
-		if note != "" {
-			fmt.Fprintf(os.Stderr, "proxprobe: %s %s\n", c.Name(), note)
-		}
-		for _, r := range results {
-			verdicts[r.ID] = verdict{check: c.Name(), res: r}
-		}
-		report.Checked = append(report.Checked, emit.ReportCheck{
-			Name: c.Name(), In: input, Out: len(alive), Note: note,
-		})
-		nodes = alive
-	}
-	if len(checks) == 0 {
-		for _, n := range all {
-			// none — это не «жив», а «не проверялся»: OK остаётся false,
-			// иначе отчёт снова начнёт считать такие узлы живыми.
-			verdicts[n.ID] = verdict{check: "none"}
-		}
-	}
-
-	sortByDelay(nodes, verdicts)
-	report.Nodes = reportNodes(all, verdicts)
-
-	if len(nodes) == 0 {
-		// Прошлый профиль не перезаписывается: пустой sub.yaml в клиенте
-		// выглядит как поломка, а старый рабочий набор лучше нуля.
-		return 1, fmt.Errorf("no nodes passed checks (%s); %s left untouched", opts.check, emit.SubFile)
-	}
-
-	// Профиль ядра пишется ПЕРВЫМ: если он не собрался, клиентский sub.yaml
-	// тоже остаётся прошлым. Иначе получилось бы, что клиент обновился, а
-	// ядро, через которое он ходит, — нет.
-	if opts.mihomo != "" {
-		core, err := emit.Mihomo(nodes)
-		if err != nil {
-			return 2, err
-		}
-		corePath := filepath.Join(opts.mihomo, emit.MihomoFile)
-		if err := writeAtomic(corePath, core); err != nil {
-			return 2, fmt.Errorf("cannot write %s: %w", corePath, err)
-		}
-		fmt.Printf("%s: %d nodes + DIRECT\n", corePath, len(nodes))
-
-		// Манифест пишется рядом с профилем ядра и описывает именно его:
-		// имена в нём — те, что ядро видит после уникализации. Клиентский
-		// sub.yaml резервирует другие имена, поэтому манифест для него не
-		// выпускается: два манифеста с разными именами только путали бы.
-		manifest, err := emit.RenderManifest(nodes)
-		if err != nil {
-			return 2, err
-		}
-		manifestPath := filepath.Join(opts.mihomo, emit.ManifestFile)
-		if err := writeAtomic(manifestPath, manifest); err != nil {
-			return 2, fmt.Errorf("cannot write %s: %w", manifestPath, err)
-		}
-	}
-
-	body, err := emit.Subscription(nodes)
+	checked, err := checkStage(ctx, opts, build)
 	if err != nil {
-		return 2, err
+		fmt.Fprintf(os.Stderr, "proxprobe: %v\n", err)
+		return 2
 	}
-	path := filepath.Join(opts.out, emit.SubFile)
-	if err := writeAtomic(path, body); err != nil {
-		return 2, fmt.Errorf("cannot write %s: %w", path, err)
+	path := checkedPath(opts)
+	if err := saveChecked(path, checked); err != nil {
+		fmt.Fprintf(os.Stderr, "proxprobe: cannot write %s: %v\n", path, err)
+		return 2
 	}
-	report.Written = len(nodes)
-	fmt.Printf("%s: %d nodes\n", path, len(nodes))
-	return 0, nil
+	fmt.Printf("%s: checks %s\n", path, strings.Join(checked.Checks, ","))
+	return 0
 }
 
-func parseAs(format detect.Format, body []byte, source string) *parse.Result {
-	switch format {
-	case detect.FormatLinks, detect.FormatLinksB64:
-		return parse.Links(body, source)
-	case detect.FormatClash:
-		return parse.Clash(body, source)
-	case detect.FormatXrayBundles:
-		return parse.XrayBundles(body, source)
-	case detect.FormatXrayConfig:
-		return parse.XrayConfig(body, source)
-	case detect.FormatSingbox:
-		return parse.Singbox(body, source)
-	}
-	return &parse.Result{}
+func renderCommand(_ context.Context, opts options) int {
+	return renderStage(opts)
 }
 
-// sortByDelay ставит живые узлы по возрастанию задержки; при равной
-// задержке — по имени, чтобы порядок был стабилен между прогонами.
-func sortByDelay(nodes []model.Node, verdicts map[string]verdict) {
-	sort.SliceStable(nodes, func(i, j int) bool {
-		vi, vj := verdicts[nodes[i].ID], verdicts[nodes[j].ID]
-		if vi.res.OK && vj.res.OK && vi.res.DelayMs != vj.res.DelayMs {
-			return vi.res.DelayMs < vj.res.DelayMs
-		}
-		return nodes[i].Name < nodes[j].Name
-	})
-}
-
-// reportNodes собирает строки отчёта: живые по задержке, мёртвые по имени.
-func reportNodes(all []model.Node, verdicts map[string]verdict) []emit.ReportNode {
-	out := make([]emit.ReportNode, 0, len(all))
-	for _, n := range all {
-		v := verdicts[n.ID]
-		out = append(out, emit.ReportNode{
-			Name: n.Name, Proto: string(n.Proto), Server: n.Server, Port: n.Port,
-			DelayMs: v.res.DelayMs, OK: v.res.OK, Unchecked: v.check == "none",
-			Check: v.check, Err: v.res.Error,
-			Source: joinSources(n.Source),
-		})
-	}
-	sort.SliceStable(out, func(i, j int) bool {
-		if out[i].OK != out[j].OK {
-			return out[i].OK
-		}
-		if out[i].OK && out[i].DelayMs != out[j].DelayMs {
-			return out[i].DelayMs < out[j].DelayMs
-		}
-		return out[i].Name < out[j].Name
-	})
-	return out
-}
-
-func joinSources(list []string) string {
-	if len(list) == 0 {
-		return ""
-	}
-	out := list[0]
-	for _, s := range list[1:] {
-		out += "," + s
-	}
-	return out
-}
-
-func progressToStderr(done, total int) {
-	fmt.Fprintf(os.Stderr, "http: checked %d/%d\n", done, total)
-}
-
-func writeReport(dir string, report *emit.Report) error {
-	path := filepath.Join(dir, emit.ReportFile)
-	return writeAtomic(path, emit.RenderReport(*report))
-}
-
-// writeAtomic пишет файл через временный и переименование: прерванный
-// прогон не оставляет клиенту половину профиля.
-func writeAtomic(path string, body []byte) error {
-	dir := filepath.Dir(path)
-	if err := os.MkdirAll(dir, 0o755); err != nil {
-		return err
-	}
-
-	tmp, err := os.CreateTemp(dir, "."+filepath.Base(path)+".*")
+func runCommand(ctx context.Context, opts options) int {
+	build, err := buildStage(ctx, opts)
 	if err != nil {
-		return err
+		writeBuildReport(opts, build)
+		fmt.Fprintf(os.Stderr, "proxprobe: %v\n", err)
+		return buildExit(err)
 	}
-	name := tmp.Name()
-	defer os.Remove(name)
+	if err := saveBuild(buildPath(opts), build); err != nil {
+		fmt.Fprintf(os.Stderr, "proxprobe: cannot write %s: %v\n", buildPath(opts), err)
+		return 2
+	}
 
-	if _, err := tmp.Write(body); err != nil {
-		_ = tmp.Close()
-		return err
+	checked, err := checkStage(ctx, opts, build)
+	if err != nil {
+		writeReportFrom(opts, build, checked, opts.check)
+		fmt.Fprintf(os.Stderr, "proxprobe: %v\n", err)
+		return 2
 	}
-	if err := tmp.Chmod(0o644); err != nil {
-		_ = tmp.Close()
-		return err
+	if err := saveChecked(checkedPath(opts), checked); err != nil {
+		fmt.Fprintf(os.Stderr, "proxprobe: cannot write %s: %v\n", checkedPath(opts), err)
+		return 2
 	}
-	if err := tmp.Close(); err != nil {
-		return err
-	}
-	return os.Rename(name, path)
+	return renderStage(opts)
 }
