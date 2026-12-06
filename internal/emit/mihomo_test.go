@@ -22,6 +22,13 @@ type mihomoDocShape struct {
 		Type    string   `yaml:"type"`
 		Proxies []string `yaml:"proxies"`
 	} `yaml:"proxy-groups"`
+	Listeners []struct {
+		Name   string `yaml:"name"`
+		Type   string `yaml:"type"`
+		Listen string `yaml:"listen"`
+		Port   int    `yaml:"port"`
+		Proxy  string `yaml:"proxy"`
+	} `yaml:"listeners"`
 	Rules []string `yaml:"rules"`
 }
 
@@ -71,8 +78,8 @@ func TestMihomoGroupStartsWithDirect(t *testing.T) {
 	}
 	doc := parseMihomo(t, body)
 
-	if len(doc.Groups) != 1 {
-		t.Fatalf("got %d groups, want 1", len(doc.Groups))
+	if len(doc.Groups) != 2 {
+		t.Fatalf("got %d groups, want the live and probe selectors", len(doc.Groups))
 	}
 	group := doc.Groups[0]
 	if group.Name != MihomoGroup || group.Type != "select" {
@@ -137,8 +144,20 @@ func TestMihomoWithoutNodesKeepsTheGroupUsable(t *testing.T) {
 	if len(doc.Proxies) != 0 {
 		t.Fatalf("got %d proxies, want none", len(doc.Proxies))
 	}
-	if len(doc.Groups) != 1 || len(doc.Groups[0].Proxies) != 1 || doc.Groups[0].Proxies[0] != "DIRECT" {
-		t.Fatalf("group = %+v, want a single DIRECT member", doc.Groups)
+	if len(doc.Groups) != 2 {
+		t.Fatalf("group = %+v, want the live and probe selectors", doc.Groups)
+	}
+	for _, group := range doc.Groups {
+		if len(group.Proxies) != 1 || group.Proxies[0] != "DIRECT" {
+			t.Fatalf("group %q = %+v, want a single DIRECT member", group.Name, group)
+		}
+	}
+	if len(doc.Listeners) != 1 {
+		t.Fatalf("listeners = %+v, want the probe listener", doc.Listeners)
+	}
+	l := doc.Listeners[0]
+	if l.Name != MihomoProbeListener || l.Type != "mixed" || l.Port != MihomoProbePort || l.Listen != "127.0.0.1" || l.Proxy != MihomoProbeGroup {
+		t.Fatalf("listener = %+v, want %s on %d -> %s", l, MihomoProbeListener, MihomoProbePort, MihomoProbeGroup)
 	}
 }
 

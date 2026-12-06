@@ -21,6 +21,13 @@ const (
 	MihomoController = "127.0.0.1:9091"
 	// MihomoGroup — имя селектора, который переключается по требованию.
 	MihomoGroup = "egress"
+	// MihomoProbeGroup — селектор для проверок. Отдельный от MihomoGroup:
+	// проба, переключающая egress, отняла бы у шлюза рабочий выход.
+	MihomoProbeGroup = "probe"
+	// MihomoProbePort — порт listener'а, привязанного к MihomoProbeGroup.
+	MihomoProbePort = 17891
+	// MihomoProbeListener — имя входящего listener'а для проверок.
+	MihomoProbeListener = "probe"
 )
 
 // mihomoProfile — что ядро помнит между запусками.
@@ -49,6 +56,7 @@ type mihomoDoc struct {
 	Profile            mihomoProfile    `yaml:"profile"`
 	Proxies            []map[string]any `yaml:"proxies"`
 	ProxyGroups        []map[string]any `yaml:"proxy-groups"`
+	Listeners          []map[string]any `yaml:"listeners,omitempty"`
 	Rules              []string         `yaml:"rules"`
 }
 
@@ -73,10 +81,28 @@ func Mihomo(nodes []model.Node) ([]byte, error) {
 		LogLevel:           "warning",
 		Profile:            mihomoProfile{StoreSelected: false},
 		Proxies:            proxies,
-		ProxyGroups: []map[string]any{{
-			"name":    MihomoGroup,
-			"type":    "select",
-			"proxies": group,
+		ProxyGroups: []map[string]any{
+			{
+				"name":    MihomoGroup,
+				"type":    "select",
+				"proxies": group,
+			},
+			{
+				"name":    MihomoProbeGroup,
+				"type":    "select",
+				"proxies": group,
+			},
+		},
+		// The probe listener is a real proxy hop, not the controller's delay
+		// endpoint: mihomo measures with HEAD, and a provider may answer HEAD
+		// while refusing GET or POST. Binding the listener to its own selector
+		// lets the gateway test any node without moving the live exit.
+		Listeners: []map[string]any{{
+			"name":   MihomoProbeListener,
+			"type":   "mixed",
+			"listen": "127.0.0.1",
+			"port":   MihomoProbePort,
+			"proxy":  MihomoProbeGroup,
 		}},
 		Rules: []string{"MATCH," + MihomoGroup},
 	}
