@@ -219,6 +219,16 @@ func (n *Node) Finalize() {
 	if n.Path != "" && !strings.HasPrefix(n.Path, "/") {
 		n.Path = "/" + n.Path
 	}
+	// ws поверх TLS почти всегда стоит за nginx или CDN: сервер выбирает
+	// апстрим по заголовку Host, а share-ссылка его не несёт — только SNI.
+	// Ядро без Host соединяется с адресом узла, сервер ждёт свой домен и
+	// рвёт соединение; TCP при этом открыт, поэтому tcp-проверка врёт, а
+	// http-проверка и готовый профиль одинаково мертвы. Эталонный профиль,
+	// собранный панелью подписки, везёт Host = SNI.
+	if n.Network == NetWS && n.Host == "" && n.SNI != "" &&
+		(n.Security == SecTLS || n.Security == SecReality) {
+		n.Host = n.SNI
+	}
 	sort.Strings(n.ALPN)
 	n.ID = n.ComputeID()
 }

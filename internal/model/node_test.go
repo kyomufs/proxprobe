@@ -71,7 +71,27 @@ func TestFinalizeNormalisesPath(t *testing.T) {
 	}
 }
 
-func TestFilledCountPrefersCompleteNode(t *testing.T) {
+func TestFinalizeFillsWSPathHostFromSNI(t *testing.T) {
+	// Share-ссылка везёт SNI, но не заголовок Host: сервер за nginx/CDN
+	// выбирает апстрим по Host, и без него апстрим молча рвёт соединение.
+	n := Node{Proto: ProtoVLESS, Server: "example.com", Port: 443, UUID: "u", Network: NetWS, Security: SecTLS, SNI: "cdn.example.com"}
+	n.Finalize()
+
+	if n.Host != "cdn.example.com" {
+		t.Errorf("host = %q, want %q", n.Host, "cdn.example.com")
+	}
+}
+
+func TestFinalizeKeepsExplicitWSPathHost(t *testing.T) {
+	n := Node{Proto: ProtoVLESS, Server: "example.com", Port: 443, UUID: "u", Network: NetWS, Security: SecTLS, SNI: "cdn.example.com", Host: "edge.example.com"}
+	n.Finalize()
+
+	if n.Host != "edge.example.com" {
+		t.Errorf("explicit host was overwritten: %q", n.Host)
+	}
+}
+
+func TestFinalizeFilledCountPrefersCompleteNode(t *testing.T) {
 	poor := Node{Proto: ProtoVLESS, Server: "example.com", Port: 443, UUID: "u", Name: "x"}
 	poor.Finalize()
 	rich := Node{
