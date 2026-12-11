@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -92,15 +93,17 @@ func one(ctx context.Context, src sources.Source, opts Options) ([]byte, error) 
 	if src.Path != "" {
 		return readLocal(src.Path)
 	}
-	client := &http.Client{
-		Timeout: opts.Timeout,
-		Transport: &http.Transport{
-			// Проверка сертификата подписки отключается только по просьбе
-			// из конфига: сам источник может стоять на самоподписанном
-			// сертификате.
-			TLSClientConfig: &tls.Config{InsecureSkipVerify: src.Insecure},
-		},
+	// Прокси идёт первой попыткой. Источник, который режет адреса
+	// дата-центров, отвечает не ошибкой, а таймаутом, поэтому прямой
+	// заход стоит минуты ожидания и всё равно пуст. Мёртвый прокси
+	// отказывает мгновенно, и тогда источник качается напрямую.
+	if proxy := strings.TrimSpace(src.Proxy); proxy != "" {
+		if body, err := viaProxy(ctx, src, opts, proxy); err == nil {
+			return body, nil
+		}
 	}
+	client := newClient(src, nil)
+	client.Timeout = opts.Timeout
 
 	var lastErr error
 	for n := 1; n <= opts.Attempts; n++ {
@@ -119,6 +122,34 @@ func one(ctx context.Context, src sources.Source, opts Options) ([]byte, error) 
 		lastErr = err
 	}
 	return nil, lastErr
+}
+
+// viaProxy качает источник через прокси из конфига. Одна попытка:
+// таймаут прокси означает, что путь через него не работает, и повторять
+// его незачем — дальше идёт прямой заход.
+func viaProxy(ctx context.Context, src sources.Source, opts Options, proxy string) ([]byte, error) {
+	u, err := url.Parse(proxy)
+	if err != nil {
+		return nil, err
+	}
+	client := newClient(src, u)
+	ctx, cancel := context.WithTimeout(ctx, opts.Timeout)
+	defer cancel()
+	return fetchOnce(ctx, client, src)
+}
+
+// newClient собирает клиент загрузки. proxyURL nil — напрямую.
+func newClient(src sources.Source, proxyURL *url.URL) *http.Client {
+	transport := &http.Transport{
+		// Проверка сертификата подписки отключается только по просьбе
+		// из конфига: сам источник может стоять на самоподписанном
+		// сертификате.
+		TLSClientConfig: &tls.Config{InsecureSkipVerify: src.Insecure},
+	}
+	if proxyURL != nil {
+		transport.Proxy = http.ProxyURL(proxyURL)
+	}
+	return &http.Client{Transport: transport}
 }
 
 func fetchOnce(ctx context.Context, client *http.Client, src sources.Source) ([]byte, error) {

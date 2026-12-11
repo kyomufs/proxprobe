@@ -43,10 +43,19 @@ type Source struct {
 	UA       string            `yaml:"ua,omitempty"`
 	Insecure bool              `yaml:"insecure,omitempty"`
 	Headers  map[string]string `yaml:"headers,omitempty"`
+
+	// Proxy — прокси, через который качается эта подписка. Пусто — берётся
+	// корневой proxy файла. Нужен там, где провайдер подписки режет адреса
+	// дата-центров: с домашнего и с VPS адрес молчит, а через рабочее
+	// ядро тот же запрос отдаёт узлы.
+	Proxy string `yaml:"proxy,omitempty"`
 }
 
 // File — корень sources.yaml.
 type File struct {
+	// Proxy — прокси по умолчанию для всех источников. Пусто — качаем
+	// напрямую.
+	Proxy   string   `yaml:"proxy,omitempty"`
 	Sources []Source `yaml:"sources"`
 }
 
@@ -73,6 +82,9 @@ func Load(path string) ([]Source, error) {
 	if len(file.Sources) == 0 {
 		return nil, fmt.Errorf("sources: %s declares no sources", path)
 	}
+	if err := checkProxy(file.Proxy); err != nil {
+		return nil, fmt.Errorf("sources: %s: proxy: %w", path, err)
+	}
 
 	seen := map[string]bool{}
 	out := make([]Source, 0, len(file.Sources))
@@ -84,8 +96,8 @@ func Load(path string) ([]Source, error) {
 			// Скачивание и файл — разные вещи: поля запроса к файлу не
 			// применимы, и принять их молча значит оставить в конфиге
 			// настройку, которая ничего не делает.
-			if s.UA != "" || s.Insecure || len(s.Headers) > 0 {
-				return nil, fmt.Errorf("sources: entry %d is a local file; ua, headers and insecure do not apply", i+1)
+			if s.UA != "" || s.Insecure || len(s.Headers) > 0 || s.Proxy != "" {
+				return nil, fmt.Errorf("sources: entry %d is a local file; ua, headers, insecure and proxy do not apply", i+1)
 			}
 			abs, err := filepath.Abs(p)
 			if err != nil {
@@ -110,6 +122,12 @@ func Load(path string) ([]Source, error) {
 			continue
 		}
 
+		if strings.TrimSpace(s.Proxy) == "" {
+			s.Proxy = file.Proxy
+		}
+		if err := checkProxy(s.Proxy); err != nil {
+			return nil, fmt.Errorf("sources: entry %d: proxy: %w", i+1, err)
+		}
 		raw := strings.TrimSpace(s.URL)
 		if raw == "" {
 			return nil, fmt.Errorf("sources: entry %d has neither url nor path", i+1)
@@ -167,4 +185,22 @@ func (s Source) HeaderList() [][2]string {
 		out = append(out, [2]string{http.CanonicalHeaderKey(name), s.Headers[name]})
 	}
 	return out
+}
+
+// checkProxy проверяет адрес прокси до первого запроса: опечатка в схеме
+// должна падать на разборе конфига, а не таймаутом через минуту.
+func checkProxy(raw string) error {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return nil
+	}
+	u, err := url.Parse(raw)
+	if err != nil || u.Host == "" {
+		return fmt.Errorf("unusable address %q", raw)
+	}
+	switch u.Scheme {
+	case "http", "https", "socks5", "socks5h":
+		return nil
+	}
+	return fmt.Errorf("unsupported scheme %q", u.Scheme)
 }

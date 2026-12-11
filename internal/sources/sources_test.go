@@ -138,3 +138,46 @@ sources:
 		t.Fatal("Load accepted a header name with a space")
 	}
 }
+
+func TestLoadInheritsProxyFromFile(t *testing.T) {
+	path := writeConfig(t, `
+proxy: http://127.0.0.1:7891
+sources:
+  - url: https://example.org/list.txt
+  - url: https://example.org/other.txt
+    proxy: socks5://127.0.0.1:1080
+`)
+	list, err := Load(path)
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if len(list) != 2 {
+		t.Fatalf("got %d sources, want 2", len(list))
+	}
+	if list[0].Proxy != "http://127.0.0.1:7891" {
+		t.Errorf("first proxy = %q, want the file default", list[0].Proxy)
+	}
+	if list[1].Proxy != "socks5://127.0.0.1:1080" {
+		t.Errorf("second proxy = %q, want the entry value", list[1].Proxy)
+	}
+}
+
+func TestLoadRejectsUnusableProxy(t *testing.T) {
+	for _, proxy := range []string{"127.0.0.1:7891", "ftp://127.0.0.1:21"} {
+		path := writeConfig(t, "proxy: \""+proxy+"\"\nsources:\n  - url: https://example.org/list.txt\n")
+		if _, err := Load(path); err == nil {
+			t.Errorf("proxy %q was accepted", proxy)
+		}
+	}
+}
+
+func TestLoadRejectsProxyOnLocalFile(t *testing.T) {
+	file := filepath.Join(t.TempDir(), "dump.yaml")
+	if err := os.WriteFile(file, []byte("nodes: []\n"), 0o644); err != nil {
+		t.Fatalf("cannot write dump: %v", err)
+	}
+	path := writeConfig(t, "sources:\n  - path: "+file+"\n    proxy: http://127.0.0.1:7891\n")
+	if _, err := Load(path); err == nil {
+		t.Fatal("a proxy on a local file was accepted")
+	}
+}
